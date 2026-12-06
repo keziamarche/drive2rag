@@ -14,3 +14,6 @@ drive2rag.yaml
 
 # Tool scratch space
 .agy-dsh-loop/
+
+# drive2rag tenant bookkeeping (identifiers only, no secrets)
+.drive2rag/

@@ -12,7 +12,7 @@ import yaml
 from typer.testing import CliRunner
 
 from drive2rag import __version__
-from drive2rag.cli import EXIT_NOT_IMPLEMENTED, app
+from drive2rag.cli import app
 from drive2rag.config import (
     ENV_FILE_MODE,
     ComputeProfile,
@@ -306,17 +306,30 @@ def test_cli_user_subcommands_are_registered() -> None:
     assert "remove" in result.stdout
 
 
-def test_cli_placeholders_exit_with_not_implemented() -> None:
-    result = runner.invoke(app, ["doctor"])
-
-    assert result.exit_code == EXIT_NOT_IMPLEMENTED
-
-
 @pytest.mark.parametrize(
-    "command", ["init", "up", "down", "status", "prep-docker"]
+    "argv",
+    [
+        ["init"],
+        ["up"],
+        ["down"],
+        ["status"],
+        ["prep-docker"],
+        ["user", "add"],
+        ["user", "remove"],
+        ["mcp-config"],
+        ["doctor"],
+    ],
 )
-def test_part1_commands_are_implemented(command: str) -> None:
-    result = runner.invoke(app, [command, "--help"])
+def test_every_command_is_implemented(argv) -> None:
+    result = runner.invoke(app, [*argv, "--help"])
 
     assert result.exit_code == 0
     assert "not implemented" not in result.stdout
+
+
+def test_no_placeholder_code_is_left_in_the_cli() -> None:
+    cli_source = Path(__file__).resolve().parents[1] / "src" / "drive2rag" / "cli.py"
+    text = cli_source.read_text(encoding="utf-8")
+
+    assert "_not_implemented" not in text
+    assert "EXIT_NOT_IMPLEMENTED" not in text
