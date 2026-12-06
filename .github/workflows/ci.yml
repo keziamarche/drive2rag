@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: unit tests, secret scan, compose validation
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.1"
+          enable-cache: true
+
+      - name: Install Python
+        run: uv python install 3.12
+
+      - name: Install the project
+        run: uv sync --frozen --group dev
+
+      - name: Secret scan (working tree and git history)
+        run: uv run python scripts/secret_scan.py . --git-history
+
+      - name: Unit tests
+        run: uv run pytest -q
+
+      - name: Render and validate both compose stacks
+        run: uv run python scripts/validate_compose.py

@@ -8,13 +8,20 @@ init/up/down/status/prep-docker; Part 2 (gu) fills in user/mcp-config/doctor.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Annotated, NoReturn
 
 import typer
 
 from drive2rag import __version__
-from drive2rag.config import CONFIG_FILENAME
+from drive2rag.config import CONFIG_FILENAME, ConfigError, Drive2RagConfig, load_config
+from drive2rag.infra.docker_migrate import (
+    MigrationError,
+    format_report as format_migration_report,
+)
+from drive2rag.infra.init_cmd import InitError, initialize
+from drive2rag.infra.up_cmd import LifecycleError, StackLifecycle, format_status
 
 __all__ = ["app", "main"]
 
@@ -63,6 +70,20 @@ def _not_implemented(command: str) -> NoReturn:
     raise typer.Exit(code=EXIT_NOT_IMPLEMENTED)
 
 
+def _workdir(config: Path) -> Path:
+    """Return the directory that holds drive2rag.yaml and the compose files."""
+    return Path(config).expanduser().resolve().parent
+
+
+def _load_config(config: Path) -> Drive2RagConfig:
+    """Load drive2rag.yaml or exit with a readable error."""
+    try:
+        return load_config(Path(config).expanduser())
+    except ConfigError as error:
+        typer.echo(f"drive2rag: {error}", err=True)
+        raise typer.Exit(code=1) from None
+
+
 @app.callback()
 def _root(
     version: bool = typer.Option(
@@ -83,9 +104,30 @@ def init(
     force: bool = typer.Option(
         False, "--force", help="Overwrite an existing configuration and .env file."
     ),
+    profile: str | None = typer.Option(
+        None,
+        "--profile",
+        help="Quick override: cpu, nvidia-turing or nvidia-cuda.",
+    ),
+    data_dir: str | None = typer.Option(
+        None, "--data-dir", help="Quick override of stack.data_dir."
+    ),
 ) -> None:
     """Render the compose files, generate .env credentials and prepare the data dir."""
-    _not_implemented("init")
+    try:
+        result = initialize(
+            config, force=force, profile=profile, data_dir=data_dir
+        )
+    except (InitError, ConfigError) as error:
+        typer.echo(f"drive2rag init: {error}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(f"configuration: {result.config_path}")
+    typer.echo(f"environment  : {result.env_path} (mode 0600, values never printed)")
+    typer.echo(f"data dir     : {result.data_dir}")
+    typer.echo("written files:")
+    for path in result.written_files:
+        typer.echo(f"  {path}")
+    typer.echo("Next: drive2rag up")
 
 
 @app.command()
@@ -96,7 +138,19 @@ def up(
     ),
 ) -> None:
     """Preflight the host, start Nextcloud then RAGFlow, and wait for health."""
-    _not_implemented("up")
+    lifecycle = StackLifecycle(_load_config(config), _workdir(config))
+    try:
+        steps = lifecycle.up(detach=detach)
+    except LifecycleError as error:
+        typer.echo(f"drive2rag up: {error}", err=True)
+        raise typer.Exit(code=1) from None
+    for step in steps:
+        typer.echo(f"  ok  {step}")
+    report = lifecycle.status()
+    endpoints = report["endpoints"]
+    typer.echo(f"Nextcloud : {endpoints['nextcloud']}")
+    typer.echo(f"RAGFlow   : {endpoints['ragflow']}")
+    typer.echo(f"MCP (host): {endpoints['mcp']}")
 
 
 @app.command()
@@ -109,7 +163,20 @@ def down(
     ),
 ) -> None:
     """Stop both stacks without touching the data directory by default."""
-    _not_implemented("down")
+
+    def _confirm(message: str) -> bool:
+        return typer.confirm(message, default=False)
+
+    lifecycle = StackLifecycle(_load_config(config), _workdir(config))
+    try:
+        steps = lifecycle.down(
+            volumes=volumes, confirm=_confirm if volumes else None
+        )
+    except LifecycleError as error:
+        typer.echo(f"drive2rag down: {error}", err=True)
+        raise typer.Exit(code=1) from None
+    for step in steps:
+        typer.echo(f"  ok  {step}")
 
 
 @app.command()
@@ -120,7 +187,12 @@ def status(
     ),
 ) -> None:
     """Report container health, published ports, model backends and sync state."""
-    _not_implemented("status")
+    lifecycle = StackLifecycle(_load_config(config), _workdir(config))
+    report = lifecycle.status()
+    if json_output:
+        typer.echo(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        typer.echo(format_status(report))
 
 
 @app.command("prep-docker")
@@ -134,7 +206,15 @@ def prep_docker(
     ),
 ) -> None:
     """Move the Docker and containerd data roots to a larger volume."""
-    _not_implemented("prep-docker")
+    migrator = DockerRootMigrator()
+    try:
+        report = migrator.run(dry_run=dry_run, resume=resume)
+    except MigrationError as error:
+        typer.echo(f"drive2rag prep-docker: {error}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(format_migration_report(report))
+    if not dry_run and not report.ok:
+        raise typer.Exit(code=1)
 
 
 @user_app.command("add")

@@ -103,12 +103,77 @@ Requires Python 3.11 or newer and Docker with Compose v2 on the host that runs t
 ## Quick start
 
 ```console
-drive2rag init                     # writes drive2rag.yaml, .env and the compose files
-drive2rag up                       # preflight, start, wait for health
-drive2rag user add alice           # Part 2: tenant, dataset, WebDAV connector
+drive2rag init --profile cpu       # writes drive2rag.yaml, .env and both compose files
+drive2rag up                       # preflight, start Nextcloud, tune it, start RAGFlow
+drive2rag status                   # container health, published ports and model backend
+drive2rag down                     # stop both stacks but keep the data
+
+# Part 2 (tenant onboarding) lands on its own branch:
+drive2rag user add alice
 drive2rag mcp-config alice --client generic
 drive2rag doctor
 ```
+
+## What `drive2rag init` generates
+
+`drive2rag init` renders a self-contained working directory. The generated `.env` is
+the only place that holds credentials: it is written with mode `0600` and the CLI never
+echoes its values.
+
+```text
+drive2rag.yaml                  # stack layout, ports and compute profile
+.env                            # generated 64-character secrets (git-ignored)
+.env.example                    # placeholders only, safe to commit
+nextcloud/compose.yaml          # Nextcloud + PostgreSQL + Redis + cron
+ragflow/compose.yaml            # RAGFlow + Elasticsearch + MySQL + MinIO + Valkey + TEI
+ragflow/service_conf.yaml.template
+ragflow/init.sql
+./drive2rag-data/              # bind-mounted volumes for both stacks
+```
+
+### Compute profiles
+
+| Profile | Embedding / reranking image | Memory | Notes |
+|---|---|---|---|
+| `cpu` | `infiniflow/text-embeddings-inference:cpu-1.8` | `6g` | runs without a GPU |
+| `nvidia-turing` | `ghcr.io/huggingface/text-embeddings-inference:turing-1.8` | `4g` | `--dtype float16`, nvidia device reservation |
+| `nvidia-cuda` | `ghcr.io/huggingface/text-embeddings-inference:1.8` | `4g` | same, overridable with `TEI_CUDA_IMAGE` |
+
+Every image tag is pinned to an exact release that was verified on a real host; the
+renderer fails closed if a floating tag (for example `:latest`) ever appears.
+
+### Lifecycle
+
+```console
+drive2rag init [--profile cpu|nvidia-turing|nvidia-cuda] [--data-dir PATH] [--force]
+drive2rag up          # preflight, start Nextcloud, tune it with occ, start RAGFlow
+drive2rag down        # stop both stacks; --volumes asks for two confirmations
+drive2rag status --json
+drive2rag prep-docker --apply   # migrate /var/lib/docker AND /var/lib/containerd
+```
+
+`up` refuses to start when Docker is unreachable, `vm.max_map_count` is below 262144,
+the working directory is not initialised or the data volume has less than 10 GiB free.
+Once Nextcloud reports ready it applies the production tuning with `occ`
+(`background:cron`, the internal `nextcloud` host as a trusted domain), creates the
+`family` group and the admin `/FamilyShared` folder, then rescans that folder.
+
+`prep-docker` is a dry run by default: it prints the exact plan and changes nothing.
+Only `--apply` (as root, with at least 30 GiB free on `/data`) stops the daemons, copies
+both roots with `rsync`, rewrites `daemon.json` and `config.toml`, renames the old roots
+to timestamped backups (never deletes them) and verifies the new roots before reporting
+success. `--resume` continues an interrupted run from the filesystem state.
+
+## CI and secret scanning
+
+`.github/workflows/ci.yml` runs on every push and pull request:
+
+1. `uv run pytest -q` - the offline unit tests for templates, lifecycle and migration.
+2. `python scripts/secret_scan.py . --git-history` - the working tree alone is not
+   enough, so the gate also walks the full diff history for removed credentials,
+   personal hostnames, private address ranges and provider keys.
+3. `python scripts/validate_compose.py` - renders the CPU and GPU stacks and runs a
+   real `docker compose config --quiet` against every generated compose file.
 
 ## Security posture
 
@@ -121,11 +186,19 @@ drive2rag doctor
   clean of personal hostnames, private addresses, real credentials and personal data.
 - No Chat LLM: there is no model configuration in the stack beyond the embedding and
   reranking models that run locally.
+- RAGFlow runs with `--mcp-mode=host`, so every MCP client must present its own Bearer
+  API key; the global single-key `self-host` mode is never rendered.
+- Every image tag is pinned to an exact, tested release and the renderer fails closed if
+  a floating tag (for example `:latest`) ever appears.
 
 ## Status
 
-Milestone 0 - package skeleton and frozen shared contract. Part 1 and Part 2 are being
-implemented on separate branches by their respective maintainers.
+- **Milestone 0** - package skeleton and frozen shared contract: done.
+- **Part 1 - stack and infrastructure** (`feat/part1-infra`): `init`, `up`, `down`,
+  `status` and `prep-docker`, CPU/GPU compose rendering, the two-root Docker migration
+  and the CI secret gate: implemented and covered by offline tests.
+- **Part 2 - tenants and guardrails** (`user add/remove`, `mcp-config`, `doctor`): in
+  progress on its own branch; those commands currently exit with "not implemented yet".
 
 ## License
 
