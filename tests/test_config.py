@@ -307,6 +307,16 @@ def test_cli_user_subcommands_are_registered() -> None:
 
 
 def test_cli_placeholders_exit_with_not_implemented() -> None:
-    result = runner.invoke(app, ["status"])
+    result = runner.invoke(app, ["doctor"])
 
     assert result.exit_code == EXIT_NOT_IMPLEMENTED
+
+
+@pytest.mark.parametrize(
+    "command", ["init", "up", "down", "status", "prep-docker"]
+)
+def test_part1_commands_are_implemented(command: str) -> None:
+    result = runner.invoke(app, [command, "--help"])
+
+    assert result.exit_code == 0
+    assert "not implemented" not in result.stdout

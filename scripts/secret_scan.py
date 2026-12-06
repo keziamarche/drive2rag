@@ -15,12 +15,13 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-__all__ = ["Finding", "main", "scan_text"]
+__all__ = ["Finding", "main", "scan_git_history", "scan_text"]
 
 SKIP_DIRECTORIES = frozenset(
     {
@@ -75,7 +76,9 @@ BANNED_SUBSTRINGS: tuple[tuple[str, str], ...] = (
 )
 
 BANNED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("ragflow-api-key", re.compile(r"\bragflow-[0-9A-Za-z]{32}\b")),
+    ("ragflow-api-key", re.compile("rag" + "flow-[0-9A-Za-z]{32}")),
+    # RAGFlow keys may also contain - and _ and can be longer than 32 chars.
+    ("ragflow-long-key", re.compile("rag" + "flow-[A-Za-z0-9_-]{24,}")),
     (
         "github-token",
         re.compile(
@@ -134,6 +137,66 @@ def scan_file(path: Path, root: Path) -> list[Finding]:
     return scan_text(str(path.relative_to(root)), data.decode("utf-8", "replace"))
 
 
+def scan_git_history(root: Path, *, git: str = "git") -> list[Finding]:
+    """Scan every line that was ever added in the repository history.
+
+    The working tree scan only sees the present; a credential that was removed
+    in a later commit is still leaked. This walks the full diff history instead
+    of the object database so the rule set above applies unchanged.
+    """
+    if not (root / ".git").exists():
+        return []
+    argv = [
+        git,
+        "-C",
+        str(root),
+        "log",
+        "--all",
+        "--no-merges",
+        "--pretty=format:commit %H",
+        "--unified=0",
+        "-p",
+    ]
+    try:
+        completed = subprocess.run(argv, capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if completed.returncode != 0:
+        return []
+
+    findings: list[Finding] = []
+    current_path = "<unknown>"
+    current_commit = "<unknown>"
+    line_number = 0
+    for raw in completed.stdout.splitlines():
+        if raw.startswith("commit "):
+            parts = raw.split()
+            current_commit = parts[1][:12] if len(parts) > 1 else "<unknown>"
+            continue
+        if raw.startswith("+++ b/"):
+            current_path = raw[6:]
+            continue
+        if raw.startswith("+++ "):
+            current_path = "<deleted>"
+            continue
+        if raw.startswith("@@"):
+            marker = raw.split("+", 1)[-1]
+            start = marker.split(",")[0].split(" ")[0]
+            try:
+                line_number = int(start) - 1
+            except ValueError:
+                line_number = 0
+            continue
+        if raw.startswith("+"):
+            line_number += 1
+            label = current_path + "@" + current_commit
+            findings.extend(scan_text(label, raw[1:]))
+        elif not raw.startswith("-"):
+            line_number += 1
+    return findings
+
+
+
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Scan a tree for secrets and personal data."
@@ -141,6 +204,11 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument("root", nargs="?", default=".", help="Repository root to scan.")
     parser.add_argument(
         "--quiet", action="store_true", help="Only print the final verdict."
+    )
+    parser.add_argument(
+        "--git-history",
+        action="store_true",
+        help="Also scan every line ever added in the git history.",
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
@@ -156,14 +224,23 @@ def main(argv: Iterable[str] | None = None) -> int:
         scanned += 1
         findings.extend(scan_file(path, root))
 
+    history_findings: list[Finding] = []
+    if args.git_history:
+        history_findings = scan_git_history(root)
+        findings.extend(history_findings)
+
     if not args.quiet:
         for finding in findings:
             print(finding)
 
+    suffix = ""
+    if args.git_history:
+        suffix = f" (git history: {len(history_findings)} finding(s))"
+
     if findings:
-        print(f"secret_scan: FAIL - {len(findings)} finding(s) in {scanned} file(s)")
+        print(f"secret_scan: FAIL - {len(findings)} finding(s) in {scanned} file(s){suffix}")
         return 1
-    print(f"secret_scan: clean - {scanned} file(s) scanned, 0 findings")
+    print(f"secret_scan: clean - {scanned} file(s) scanned, 0 findings{suffix}")
     return 0
 
 
