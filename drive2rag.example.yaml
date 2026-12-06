@@ -1,0 +1,39 @@
+# drive2rag example configuration.
+#
+# Copy this file to `drive2rag.yaml` and adapt it. Every value below is also the
+# built-in default, so a config file only needs the keys you actually want to
+# override. Never commit a real `drive2rag.yaml` or `.env`: both are git-ignored.
+version: 1
+
+stack:
+  # Host directory that Nextcloud and RAGFlow bind-mount their volumes from.
+  data_dir: ./drive2rag-data
+  # External Docker network shared by both stacks (owned by the Nextcloud stack).
+  shared_network: nextcloud_nextcloud-net
+  # Loopback-only host ports; nothing binds to a public interface by default.
+  nextcloud_http_port: 8880
+  ragflow_http_port: 9380
+  ragflow_mcp_port: 9382
+
+models:
+  # cpu | nvidia-turing | nvidia-cuda
+  compute_profile: cpu
+  embed_model: BAAI/bge-m3
+  rerank_model: BAAI/bge-reranker-v2-m3
+  # 2 for CPU profiles, 8 for GPU profiles.
+  embedding_batch_size: 2
+  # Elasticsearch heap; keep Xms/Xmx explicit so the JVM never grows unbounded.
+  es_java_opts: "-Xms2g -Xmx3g"
+
+endpoints:
+  # Container-to-container DAV base URL used by the RAGFlow WebDAV connector.
+  nextcloud_internal_url: http://nextcloud/remote.php/dav/files
+  # Loopback URLs used by the CLI and by MCP clients on the same host.
+  ragflow_api_url: http://127.0.0.1:9380
+  ragflow_mcp_url: http://127.0.0.1:9382/mcp
+
+sync:
+  # Directories inside each user's Nextcloud home that are never indexed.
+  excluded_paths:
+    - /Pictures/
+    - /AgentHistory/

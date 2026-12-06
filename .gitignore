@@ -1,0 +1,16 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+*.egg-info/
+build/
+
+# Local-only configuration and secrets
+.env
+*.env
+drive2rag.yaml
+
+# Tool scratch space
+.agy-dsh-loop/
